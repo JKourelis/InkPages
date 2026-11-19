@@ -43,6 +43,9 @@
   let listingData = null;
   // Article parsed by isArticlePage(), reused on activation so Readability only runs once
   let detectedArticle = null;
+  // Live elements of the hidden prose container rescued during clone annotation (container
+  // plus descendants), consulted again by the clean-Readability fallback so both paths agree
+  let lastHiddenBodyRescue = null;
   const isLikelyAndroid = /Android/i.test(navigator.userAgent);
   const floatingButtonPositionKey = 'floatingButtonPosition';
   let floatingButtonEnabled = isLikelyAndroid;
@@ -1338,6 +1341,9 @@
   const NOTE_TOP = 'data-inkpages-top';
   const NOTE_UNFOLDED = 'data-inkpages-unfolded';
   const NO_ACCORDION_UNFOLD = /(?:^|[^a-z])(paywall|locked|metered|subscri|modal|dialog|popup|cookie|consent|author|affil|loa|citation|share|qrcode|menu|nav|secondary|comment|promo|newsletter|temptation|offer|purchase)(?:[^a-z]|$)/i;
+  // A page whose visible long prose stays under this many characters (the same yardstick as
+  // the clean-Readability fallback gate) may be shipping its whole article hidden by CSS
+  const HIDDEN_BODY_VISIBLE_PROSE_LIMIT = 400;
 
   const BLOCK_ELEMENTS = 'p,div,ul,ol,li,dl,table,h1,h2,h3,h4,h5,h6,blockquote,pre,figure,section,article,header,footer,nav,aside,form,hr';
   const NO_BOLD_NOTE = 'h1,h2,h3,h4,h5,h6,b,strong,th,td,dt,a,button,label,summary,nav,footer,header,figcaption,caption,pre,code,cite,time,sup,sub,select,textarea,script,style,noscript,svg';
@@ -1428,6 +1434,7 @@
    */
   function analyzePageAndAnnotateClone(clone) {
     if (!document.body || !clone.body) return null;
+    lastHiddenBodyRescue = null;
     const originals = toArray(document.body.querySelectorAll('*'));
     const copies = toArray(clone.body.querySelectorAll('*'));
     if (originals.length !== copies.length) return null;
@@ -1512,6 +1519,55 @@
         for (let k = 0; k < children.length; k++) walkDesc(children[k]);
       };
       walkDesc(el);
+    }
+
+    // Rescue a gated body: some pages ship their whole article in the markup but hide every
+    // part of it with stylesheet CSS. When the visible page holds almost no long prose, treat
+    // the dominant hidden prose container like an unfolded accordion, at most one per page, so
+    // the reader shows the text the page ships. Containers holding a form or dialog, back-matter
+    // headings, or nested inside another hidden container never qualify.
+    if (getVisibleBodyProseStats().visibleLongChars < HIDDEN_BODY_VISIBLE_PROSE_LIMIT) {
+      let best = null;
+      let bestChars = 0;
+      for (let i = 0; i < originals.length; i++) {
+        const el = originals[i];
+        if (!/^(SECTION|DIV)$/.test(el.tagName)) continue;
+        if (!el.closest('article, main, [role="main"]')) continue;
+        if (el.closest('nav, header, footer, aside, dialog, form, [role="navigation"], [role="complementary"], [role="dialog"], [aria-modal="true"], [hidden]') || inHiddenAriaSubtree(el)) continue;
+        if (el.querySelector('form, dialog')) continue;
+        const rcs = getCS(el);
+        if (rcs.display !== 'none' && rcs.visibility !== 'hidden' && rcs.visibility !== 'collapse') continue;
+        let nested = false;
+        for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+          const ncs = getCS(n);
+          if (ncs.display === 'none' || ncs.visibility === 'hidden' || ncs.visibility === 'collapse') { nested = true; break; }
+        }
+        if (nested) continue;
+        const firstHeading = el.querySelector('h1, h2, h3, h4, h5, h6');
+        if (firstHeading && SCHOLARLY_BACKMATTER_HEADING.test(normText(firstHeading.textContent))) continue;
+        if (!hasSubstantialProse(el)) continue;
+        const chars = normText(el.textContent).length;
+        if (chars > bestChars) { best = el; bestChars = chars; }
+      }
+      if (best) {
+        const rescued = new Set([best]);
+        const walkRescued = (node) => {
+          if (node !== best) {
+            if (node.hasAttribute && ((node.hasAttribute('hidden') && node.getAttribute('hidden') !== 'until-found') || node.getAttribute('aria-hidden') === 'true')) return;
+            if (node.matches && node.matches('.sr-only, .visually-hidden, .visuallyhidden, .screen-reader-text')) return;
+          }
+          rescued.add(node);
+          const children = toArray(node.children);
+          for (let k = 0; k < children.length; k++) walkRescued(children[k]);
+        };
+        walkRescued(best);
+        lastHiddenBodyRescue = rescued;
+        unfoldedPanels.add(best);
+        for (const el of rescued) insideUnfolded.add(el);
+        const cp = copyOf.get(best);
+        if (cp) cp.setAttribute(NOTE_UNFOLDED, '');
+        for (let n = best; n && n !== document.documentElement; n = n.parentElement) unfoldedAncestors.add(n);
+      }
     }
 
     const isVisuallyHiddenRaw = (el, cs, r) => {
@@ -2476,6 +2532,7 @@
           for (let i = 0; i < originals.length; i++) {
             const el = originals[i];
             if (NEVER_HIDE_TAGS.test(el.tagName) || el.closest('[hidden="until-found"]')) continue;
+            if (lastHiddenBodyRescue && lastHiddenBodyRescue.has(el)) continue;
             const cs = getComputedStyle(el);
             if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') {
               copies[i].style.display = 'none';

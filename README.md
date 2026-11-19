@@ -105,6 +105,9 @@ What goes into the e-book:
 
 ## Changelog
 
+### v1.7.2
+- Fixed article text being dropped on pages that ship the whole article in their markup but hide every part of it with stylesheet CSS: when the visible page has almost no readable text, the reader now keeps the text the page ships, the way other reader modes do. Exports pick up the recovered text automatically
+
 ### v1.7.1
 - Hardened article detection and extraction fallbacks so articles never fall back to link-listing mode on short abstracts, capitalised article metadata, or pages with security-check interstitials
 - Replaced DOM collection iteration across content scripts with plain array slicing to prevent Firefox XrayWrapper iterator warnings
