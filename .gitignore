@@ -1,8 +1,10 @@
-# Local tool state
+# Local tool state and agent instructions
 .Rhistory
 .claude/
 .vscode/
 .DS_Store
+AGENTS.md
+CLAUDE.md
 
 # Release builds (uploaded to AMO by hand)
 *.zip
